@@ -141,24 +141,6 @@ export default function PracticeLivePage({
         </section>
 
         <section className="stack">
-          <h2>Concepts</h2>
-          <ul className="practice-concepts">
-            {report.concepts.map((concept) => (
-              <li key={concept.name}>
-                <span>
-                  {concept.name}
-                  {' · '}
-                  {concept.correct} of {concept.attempts} correct
-                </span>
-                <span className="badge">
-                  {concept.level >= 2 ? 'Mastered' : 'Learning'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="stack">
           <div className="actions spread">
             <h2>Questions</h2>
             <div className="report-filter">

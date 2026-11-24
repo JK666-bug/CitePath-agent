@@ -54,6 +54,14 @@ EMPTY_WEB = (
     "你可以换个关键词或说法，让我再搜一次。"
 )
 
+REPAIR_CITATIONS_SYSTEM = """You review a draft answer against the supplied lecture pages.
+The draft may incorrectly begin with an insufficient-evidence label even though its body answers the question.
+Decide whether the pages support the answer. If they support all or part, rewrite the answer to state only supported facts
+and return the exact supplied document_id/page_number values that support it. If they do not support an answer, return a brief
+refusal in the student's language with no citations. Never infer page numbers or use outside knowledge.
+Return one JSON object only: {\"supported\": boolean, \"answer\": string, \"cited_pages\": [{\"document_id\": number, \"page_number\": number}]}.
+"""
+
 CHAT_WEB_SYSTEM = """You are chatting in CitePath course Q&A without selected lecture PDFs.
 Reply in the student's language in plain text (no Markdown).
 Use the provided public web pages when they help answer the question.
@@ -160,12 +168,32 @@ def answer_question(
         )
     cited = []
     if pages:
+        citation_repair_attempted = False
         allowed = {(page["document_id"], page["page_number"]) for page in pages}
         names = {page["document_id"]: page["filename"] for page in pages}
         cited = _valid_pages(parsed, allowed, names)
+        # A model can put an "insufficient evidence" label before a useful answer
+        # and omit citations. Review that case against the retrieved pages instead
+        # of treating the label alone as a final refusal.
+        if not cited and answer and not web_pages:
+            citation_repair_attempted = True
+            repaired = _repair_missing_citations(text, answer, pages)
+            if repaired:
+                answer = repaired["answer"]
+                parsed["supported"] = repaired["supported"]
+                cited = _valid_pages(repaired, allowed, names) if repaired["supported"] else []
+                if repaired["supported"] and not cited:
+                    answer = REFUSAL
+                    parsed["supported"] = False
+            else:
+                # Do not surface the uncited draft as if it were grounded when
+                # the verification pass itself could not produce a valid result.
+                answer = REFUSAL
+                parsed["supported"] = False
         # Attach sample pages when the model answered from notes but forgot cites.
         if (
             not cited
+            and not citation_repair_attempted
             and answer
             and not _declines(answer)
             and (
@@ -255,6 +283,35 @@ def answer_question(
         return _store(course, user_id, text, answer[:MAX_ANSWER], [], False, [], "chat", tab_id)
     soft = _with_web_ask(answer or REFUSAL, include_web=include_web)
     return _store(course, user_id, text, soft[:MAX_ANSWER], [], True, [], "", tab_id)
+
+
+def _repair_missing_citations(question: str, answer: str, pages: list[dict]) -> dict | None:
+    """Validate an uncited answer against this turn's retrieved pages and repair its citations."""
+    page_text = "\n\n".join(
+        f'[document_id={page["document_id"]} | {page["filename"]} | page {page["page_number"]}]\n'
+        f'{str(page.get("body") or "")[:3000]}'
+        for page in pages[:PAGE_LIMIT]
+    )
+    try:
+        parsed = parse_json_object(
+            invoke_text(
+                REPAIR_CITATIONS_SYSTEM,
+                f"Question: {question}\n\nDraft answer:\n{answer[:MAX_ANSWER]}\n\nRetrieved lecture pages:\n{page_text}",
+            )
+        )
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    repaired_answer = str(parsed.get("answer") or "").strip()
+    citations = parsed.get("cited_pages")
+    if not repaired_answer or not isinstance(citations, list):
+        return None
+    return {
+        "supported": bool(parsed.get("supported")),
+        "answer": repaired_answer,
+        "cited_pages": citations,
+    }
 
 
 def list_questions(user_id: int, course_id: int) -> list[dict]:
@@ -1034,6 +1091,16 @@ def _declines(answer: str) -> bool:
         "无法回答",
         "请告诉我具体",
     )
+    # The model sometimes prefixes a useful, page-grounded explanation with
+    # the label "Insufficient evidence". Treat it as a refusal only when no
+    # substantive answer follows the label.
+    refusal_labels = ("insufficient evidence", "evidence insufficient", "证据不足")
+    for label in refusal_labels:
+        if text.startswith(label):
+            body = text[len(label):].lstrip(" \t:：-—.。\n")
+            other_refusal = any(marker in body for marker in markers if marker != label)
+            if len(body) >= 40 and not other_refusal:
+                return False
     # Do not treat a trailing web offer ("If you want…") as a refusal when
     # the body already answered from the lecture.
     return any(marker in text for marker in markers)

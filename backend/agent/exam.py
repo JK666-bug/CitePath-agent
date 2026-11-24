@@ -12,7 +12,7 @@ Every question must be answerable from the cited pages.
 For every concept, write one multiple-choice question and one short-answer question.
 A multiple-choice question has exactly four options. Each option is the answer text itself, not the letter A, B, C, or D.
 answer is A, B, C, or D and points at one of those four texts.
-A short-answer question has 3 to 5 rubric points. Each point is a fact stated on the cited pages.
+A short-answer question has 1 to 5 rubric points. Design its prompt, reference answer, and rubric together: the prompt must clearly ask for every rubric point, the reference answer must satisfy those points, and every point must be supported by the cited pages. Do not add related facts that the prompt does not ask for. Before returning, check that prompt, answer, rubric, and cited pages agree. A one-fact question may have one rubric point.
 Do not test concepts that are not in the list.
 If exam-case sample pages are provided, match their wording, structure, and difficulty where possible without inventing facts that are not on the lecture pages.
 Return one JSON object only, with the field questions.
@@ -21,7 +21,8 @@ kind is "mcq" or "short".
 pages is an array of {"document_id": number, "page_number": number} copied from the pages provided."""
 
 GRADE_SYSTEM = """You check short answers against rubric points.
-A point is hit only when the student states that idea.
+A point is hit when the student communicates the same meaning, including a clear paraphrase or equivalent terminology; exact wording is not required.
+Do not require extra facts beyond the rubric, and do not penalize grammar or spelling when the meaning is clear.
 If exam-case answer pages are provided, use them as additional ground truth for whether a rubric point is covered.
 Return one JSON object only: {"grades": [{"id": number, "hits": [indexes]}]}."""
 
@@ -148,9 +149,12 @@ def questions_from_reply(payload: dict | None, chapter: dict) -> list[dict]:
                 "sources": sources,
             }
         else:
-            rubric = [str(point).strip() for point in (item.get("rubric") or []) if str(point).strip()]
+            raw_rubric = item.get("rubric")
+            if not isinstance(raw_rubric, list):
+                continue
+            rubric = [str(point).strip() for point in raw_rubric if str(point).strip()]
             answer = str(item.get("answer") or "").strip()
-            if len(rubric) < 3 or len(rubric) > 5 or not answer:
+            if len(rubric) < 1 or len(rubric) > 5 or not answer:
                 continue
             question = {
                 "concept_id": concept["id"],
